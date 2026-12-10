@@ -1,22 +1,261 @@
-//! Both sides of a call: microphone on channel 0, system audio on channel 1.
+//! Reading a meeting file back. One markdown file, sections found by heading.
 
-use crate::audio::{self, Recording};
-use crate::system;
+use anyhow::{Context, Result};
+use std::path::Path;
 
-pub struct Sides {
-    pub mine: Recording,
-    pub theirs: Recording,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub at: f64,
+    pub channel: usize,
+    pub text: String,
 }
 
-pub fn record(seconds: f32) -> anyhow::Result<Sides> {
-    let system = std::thread::spawn(move || system::record(seconds));
-    let mine = audio::record(seconds)?;
-    let theirs = system.join().expect("system capture thread")?;
-    Ok(Sides {
-        mine,
-        theirs: Recording {
-            samples: theirs.samples,
-            rate: theirs.rate,
-        },
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub at: f64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    pub markdown: String,
+    pub model: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Meeting {
+    pub title: String,
+    pub started: String,
+    pub duration: Option<u64>,
+    pub lines: Vec<Line>,
+    pub notes: Vec<Note>,
+    pub summary: Option<Summary>,
+}
+
+fn clock(seconds: f64) -> String {
+    let total = seconds.max(0.0) as u64;
+    format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+fn parse_clock(text: &str) -> Option<f64> {
+    let mut parts = text.split(':').map(|part| part.parse::<f64>().ok());
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(Some(m)), Some(Some(s)), None) => Some(m * 60.0 + s),
+        (Some(Some(h)), Some(Some(m)), Some(Some(s))) => Some(h * 3600.0 + m * 60.0 + s),
+        _ => None,
+    }
+}
+
+/// `**You** `00:12` · 14:03 · text`, with the wall clock optional.
+fn parse_line(text: &str) -> Option<Line> {
+    let channel = if text.starts_with("**You**") {
+        0
+    } else if text.starts_with("**Them**") {
+        1
+    } else {
+        return None;
+    };
+    let rest = text.splitn(2, '`').nth(1)?;
+    let (stamp, rest) = rest.split_once('`')?;
+    let at = parse_clock(stamp)?;
+    let rest = rest.trim_start_matches([' ', '·']);
+    let body = match rest.split_once(" · ") {
+        Some((_wall, body)) => body,
+        None => rest,
+    };
+    Some(Line {
+        at,
+        channel,
+        text: body.trim().to_string(),
     })
+}
+
+fn parse_note(text: &str) -> Option<Note> {
+    let rest = text.strip_prefix("- ")?;
+    let (stamp, body) = rest.strip_prefix('`')?.split_once('`')?;
+    let at = parse_clock(stamp)?;
+    Some(Note {
+        at,
+        text: body.trim_start_matches([' ', '·']).trim().to_string(),
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    None,
+    Notes,
+    Transcript,
+    Summary,
+}
+
+pub fn parse(text: &str) -> Meeting {
+    let mut meeting = Meeting::default();
+    let mut section = Section::None;
+    let mut summary = String::new();
+    let mut front = false;
+    let mut front_done = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim_end();
+
+        if !front_done {
+            if trimmed == "---" {
+                if front {
+                    front_done = true;
+                    continue;
+                }
+                front = true;
+                continue;
+            }
+            if front {
+                if let Some((key, value)) = trimmed.split_once(": ") {
+                    match key {
+                        "title" => meeting.title = value.trim().to_string(),
+                        "started" => meeting.started = value.trim().to_string(),
+                        "duration" => meeting.duration = value.trim().parse().ok(),
+                        "summary_model" => {
+                            let model = value.trim().to_string();
+                            if !model.is_empty() {
+                                meeting.summary.get_or_insert_with(Summary::default).model =
+                                    Some(model);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+        }
+
+        match trimmed {
+            "## Notes" => {
+                section = Section::Notes;
+                continue;
+            }
+            "## Transcript" => {
+                section = Section::Transcript;
+                continue;
+            }
+            "## Summary" => {
+                section = Section::Summary;
+                continue;
+            }
+            _ => {}
+        }
+
+        match section {
+            Section::Notes => {
+                if let Some(note) = parse_note(trimmed) {
+                    meeting.notes.push(note);
+                }
+            }
+            Section::Transcript => {
+                if let Some(line) = parse_line(trimmed) {
+                    meeting.lines.push(line);
+                }
+            }
+            Section::Summary => {
+                summary.push_str(trimmed);
+                summary.push('\n');
+            }
+            Section::None => {
+                if let Some(line) = parse_line(trimmed) {
+                    meeting.lines.push(line);
+                }
+            }
+        }
+    }
+
+    let summary = summary.trim();
+    if !summary.is_empty() {
+        let entry = meeting.summary.get_or_insert_with(Summary::default);
+        entry.markdown = summary.to_string();
+    }
+    meeting
+}
+
+pub fn read(path: &Path) -> Result<Meeting> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("read {path:?}"))?;
+    Ok(parse(&text))
+}
+
+pub fn note_line(note: &Note) -> String {
+    format!("- `{}` {}", clock(note.at), note.text)
+}
+
+pub fn transcript_line(line: &Line) -> String {
+    let who = if line.channel == 0 { "You" } else { "Them" };
+    format!("**{who}** `{}` · {}", clock(line.at), line.text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: &str = "---\ntitle: Budget review\nstarted: 2026-12-10 15:44\n---\n\n\
+        **Them** `00:02` · 15:44 · Punto uno.\n\
+        **You** `00:08` · 15:44 · Punto dos.\n";
+
+    const NEW: &str = "---\ntitle: Budget: review\nstarted: 2026-12-10 15:44\nduration: 2520\n\
+        summary_model: local\n---\n\n## Notes\n- `12:47` We can decide.\n\n\
+        ## Transcript\n**Them** `00:02` · 15:44 · Punto uno.\n\n\
+        ## Summary\n### Decisions\n1. Freeze hiring.\n";
+
+    #[test]
+    fn reads_files_without_sections() {
+        let meeting = parse(OLD);
+        assert_eq!(meeting.title, "Budget review");
+        assert_eq!(meeting.lines.len(), 2);
+        assert_eq!(meeting.lines[0].channel, 1);
+        assert_eq!(meeting.lines[1].text, "Punto dos.");
+        assert!(meeting.notes.is_empty());
+        assert!(meeting.summary.is_none());
+    }
+
+    #[test]
+    fn reads_the_sectioned_format() {
+        let meeting = parse(NEW);
+        assert_eq!(meeting.title, "Budget: review");
+        assert_eq!(meeting.duration, Some(2520));
+        assert_eq!(meeting.lines.len(), 1);
+        assert_eq!(meeting.notes.len(), 1);
+        assert_eq!(meeting.notes[0].at, 767.0);
+        assert_eq!(meeting.notes[0].text, "We can decide.");
+        assert!(meeting.summary.unwrap().markdown.contains("Freeze hiring"));
+    }
+
+    #[test]
+    fn sections_can_be_reordered() {
+        let text = "---\ntitle: Reordered\n---\n\n## Summary\nDone.\n\n\
+            ## Transcript\n**You** `01:00` · hi\n\n## Notes\n- `00:10` note\n";
+        let meeting = parse(text);
+        assert_eq!(meeting.lines.len(), 1);
+        assert_eq!(meeting.lines[0].at, 60.0);
+        assert_eq!(meeting.notes.len(), 1);
+        assert!(meeting.summary.unwrap().markdown.contains("Done."));
+    }
+
+    #[test]
+    fn lines_without_wall_clock_still_parse() {
+        let line = parse_line("**Them** `01:02` · plain text").unwrap();
+        assert_eq!(line.at, 62.0);
+        assert_eq!(line.text, "plain text");
+    }
+
+    #[test]
+    fn writes_lines_back_in_the_same_shape() {
+        let line = Line {
+            at: 62.0,
+            channel: 0,
+            text: "hello".to_string(),
+        };
+        assert_eq!(transcript_line(&line), "**You** `01:02` · hello");
+        assert_eq!(
+            note_line(&Note {
+                at: 767.0,
+                text: "decide".to_string()
+            }),
+            "- `12:47` decide"
+        );
+    }
 }

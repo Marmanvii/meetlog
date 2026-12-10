@@ -11,6 +11,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use meetlog::config::Config;
+use meetlog::meeting::{self, Meeting};
 use meetlog::preflight;
 use meetlog::session::{self, Session};
 use meetlog::stream::{self, Handle, Line};
@@ -25,9 +26,16 @@ enum Route {
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Transcript,
+    Notes,
+    Summary,
+}
+
 struct Open {
     path: PathBuf,
-    lines: Vec<String>,
+    meeting: Meeting,
 }
 
 struct Meetlog {
@@ -47,6 +55,7 @@ struct Meetlog {
     route: Route,
     live: bool,
     started: Option<Instant>,
+    tab: Tab,
 }
 
 fn clock(seconds: f64) -> String {
@@ -139,6 +148,7 @@ impl Meetlog {
             route: Route::Meetings,
             live: false,
             started: None,
+            tab: Tab::Transcript,
         }
     }
 
@@ -171,8 +181,9 @@ impl Meetlog {
         self.title_input = Some(input);
         self.viewing = Some(Open {
             path: entry.path.clone(),
-            lines: session::read_lines(&entry.path),
+            meeting: meeting::read(&entry.path).unwrap_or_default(),
         });
+        self.tab = Tab::Transcript;
         self.route = Route::Meeting(entry.path);
         self.live = false;
         cx.notify();
@@ -255,8 +266,9 @@ impl Meetlog {
             self.route = Route::Meeting(path.clone());
             self.viewing = Some(Open {
                 path: path.clone(),
-                lines: session::read_lines(&path),
+                meeting: meeting::read(&path).unwrap_or_default(),
             });
+            self.tab = Tab::Summary;
         }
         cx.notify();
     }
@@ -505,11 +517,78 @@ impl Meetlog {
     }
 
     fn meeting_view(&mut self, path: &Path, cx: &mut Context<Self>) -> impl IntoElement {
+        let notes = self
+            .viewing
+            .as_ref()
+            .map(|open| open.meeting.notes.len())
+            .unwrap_or(0);
+
         let mut rows = div().v_flex().gap_2();
         if let Some(open) = &self.viewing {
-            for line in &open.lines {
-                rows = rows.child(Label::new(line.clone()).text_sm());
+            match self.tab {
+                Tab::Transcript => {
+                    if open.meeting.lines.is_empty() {
+                        rows = rows.child(Label::new("No transcript in this file."));
+                    }
+                    for line in &open.meeting.lines {
+                        rows = rows.child(line_row(line.channel, line.at, &line.text, cx));
+                    }
+                }
+                Tab::Notes => {
+                    if open.meeting.notes.is_empty() {
+                        rows = rows.child(Label::new("No notes yet."));
+                    }
+                    for note in &open.meeting.notes {
+                        rows = rows.child(
+                            div()
+                                .h_flex()
+                                .gap_2()
+                                .items_start()
+                                .child(
+                                    Label::new(clock(note.at))
+                                        .text_xs()
+                                        .w(px(44.))
+                                        .text_color(cx.theme().muted_foreground),
+                                )
+                                .child(Label::new(note.text.clone()).text_sm()),
+                        );
+                    }
+                }
+                Tab::Summary => match &open.meeting.summary {
+                    Some(summary) if !summary.markdown.is_empty() => {
+                        for line in summary.markdown.lines() {
+                            rows = rows.child(Label::new(line.to_string()).text_sm());
+                        }
+                    }
+                    _ => {
+                        rows = rows.child(Label::new(
+                            "No summary yet. Summaries arrive in the next step.",
+                        ));
+                    }
+                },
             }
+        }
+
+        let mut tabs = div().h_flex().gap_1();
+        for (tab, id, label) in [
+            (Tab::Transcript, "tab-transcript", "Transcript".to_string()),
+            (Tab::Notes, "tab-notes", format!("Notes ({notes})")),
+            (Tab::Summary, "tab-summary", "Summary".to_string()),
+        ] {
+            let active = self.tab == tab;
+            let button = if active {
+                Button::new(id).primary()
+            } else {
+                Button::new(id).ghost()
+            };
+            tabs = tabs.child(
+                button.compact().label(label).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.tab = tab;
+                        cx.notify();
+                    },
+                )),
+            );
         }
         let for_reveal = path.to_path_buf();
         let for_copy = path.to_path_buf();
@@ -566,6 +645,7 @@ impl Meetlog {
                             }),
                     ),
             )
+            .child(tabs)
             .child(
                 div()
                     .id("saved-transcript")
