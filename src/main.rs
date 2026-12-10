@@ -11,7 +11,13 @@ use meetlog::preflight;
 use meetlog::session::{self, Session};
 use meetlog::stream::{self, Handle, Line};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::path::PathBuf;
 use std::time::Duration;
+
+struct Open {
+    path: PathBuf,
+    lines: Vec<String>,
+}
 
 struct Meetlog {
     config: Config,
@@ -22,7 +28,8 @@ struct Meetlog {
     handle: Option<Handle>,
     session: Option<Session>,
     sessions: Vec<session::Entry>,
-    viewing: Option<(String, Vec<String>)>,
+    viewing: Option<Open>,
+    title_input: Option<Entity<InputState>>,
     settings: Option<&'static str>,
     level: f32,
 }
@@ -59,9 +66,41 @@ impl Meetlog {
             session: None,
             sessions: session::list(),
             viewing: None,
+            title_input: None,
             settings: None,
             level: 0.0,
         }
+    }
+
+    fn open(&mut self, entry: session::Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let title = if entry.title.is_empty() {
+            entry.name.clone()
+        } else {
+            entry.title.clone()
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let path = entry.path.clone();
+        let subscription = cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, _window, cx| {
+            if let InputEvent::Change = event {
+                let title = this
+                    .title_input
+                    .as_ref()
+                    .map(|input| input.read(cx).value().to_string())
+                    .unwrap_or_default();
+                if let Err(err) = session::set_title(&path, &title) {
+                    eprintln!("title: {err:#}");
+                }
+                this.sessions = session::list();
+                cx.notify();
+            }
+        });
+        self.subscriptions.push(subscription);
+        self.title_input = Some(input);
+        self.viewing = Some(Open {
+            path: entry.path.clone(),
+            lines: session::read_lines(&entry.path),
+        });
+        cx.notify();
     }
 
     fn meter(&mut self, cx: &mut Context<Self>) {
@@ -148,6 +187,7 @@ impl Meetlog {
             }
         };
         self.viewing = None;
+        self.title_input = None;
         let session = match Session::create() {
             Ok(session) => session,
             Err(err) => {
@@ -229,6 +269,7 @@ impl Render for Meetlog {
                     .label("Live transcript")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.viewing = None;
+                        this.title_input = None;
                         cx.notify();
                     })),
             );
@@ -238,18 +279,24 @@ impl Render for Meetlog {
                 Button::new(format!("session-{index}"))
                     .ghost()
                     .compact()
-                    .label(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .label(if entry.title.is_empty() {
+                        entry.name.clone()
+                    } else {
+                        entry.title.clone()
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let entry = this.sessions[index].clone();
-                        this.viewing = Some((entry.name, session::read_lines(&entry.path)));
-                        cx.notify();
+                        this.open(entry, window, cx);
                     })),
             );
         }
 
         let mut transcript = div().v_flex().gap_2().size_full();
-        if let Some((_, lines)) = &self.viewing {
-            for line in lines {
+        if let Some(open) = &self.viewing {
+            if let Some(input) = &self.title_input {
+                transcript = transcript.child(Input::new(input));
+            }
+            for line in &open.lines {
                 transcript = transcript.child(Label::new(line.clone()).text_sm());
             }
         } else {

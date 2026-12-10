@@ -10,6 +10,7 @@ use time::OffsetDateTime;
 pub struct Entry {
     pub name: String,
     pub path: PathBuf,
+    pub title: String,
 }
 
 pub fn list() -> Vec<Entry> {
@@ -25,11 +26,48 @@ pub fn list() -> Vec<Entry> {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().to_string())
                 .unwrap_or_default();
-            entries.push(Entry { name, path });
+            let title = title_of(&path);
+            entries.push(Entry {
+                name,
+                path,
+                title,
+            });
         }
     }
     entries.sort_by(|a, b| b.name.cmp(&a.name));
     entries
+}
+
+pub fn title_of(path: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    for line in text.lines().take(6) {
+        if let Some(title) = line.strip_prefix("title: ") {
+            return title.trim().to_string();
+        }
+    }
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+pub fn set_title(path: &Path, title: &str) -> Result<()> {
+    let text = std::fs::read_to_string(path)?;
+    let mut out = String::with_capacity(text.len());
+    let mut replaced = false;
+    for line in text.lines() {
+        if !replaced && line.starts_with("title: ") {
+            out.push_str("title: ");
+            out.push_str(title.trim());
+            replaced = true;
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    std::fs::write(path, out)?;
+    Ok(())
 }
 
 pub fn read_lines(path: &Path) -> Vec<String> {
@@ -74,7 +112,9 @@ impl Session {
         let mut file = File::create(&path)?;
         writeln!(
             file,
-            "# Meetlog\n\nStarted {:04}-{:02}-{:02} at {:02}:{:02}\n",
+            "---\ntitle: Meeting {:02}:{:02}\nstarted: {:04}-{:02}-{:02} {:02}:{:02}\n---\n",
+            started.hour(),
+            started.minute(),
             started.year(),
             u8::from(started.month()),
             started.day(),
@@ -119,6 +159,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn titles_round_trip() {
+        let dir = std::env::temp_dir().join("meetlog-title-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let session = Session::create_in(dir).unwrap();
+        assert!(title_of(session.path()).starts_with("Meeting"));
+        set_title(session.path(), "Budget review").unwrap();
+        assert_eq!(title_of(session.path()), "Budget review");
+    }
+
+    #[test]
     fn writes_header_and_lines() {
         let dir = std::env::temp_dir().join("meetlog-session-test");
         let _ = std::fs::remove_dir_all(&dir);
@@ -126,7 +176,7 @@ mod tests {
         session.append(0, 1.5, "Hola").unwrap();
         session.append(1, 62.0, "Hello").unwrap();
         let text = std::fs::read_to_string(session.path()).unwrap();
-        assert!(text.starts_with("# Meetlog"));
+        assert!(text.starts_with("---\ntitle: Meeting "));
         assert!(text.contains("**You** `00:01`"));
         assert!(text.contains("**Them** `01:02`"));
         assert!(text.contains("Hola"));
