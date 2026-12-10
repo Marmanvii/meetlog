@@ -7,6 +7,7 @@ use gpui_kit::component::*;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::*;
 use meetlog::config::Config;
+use meetlog::preflight;
 use meetlog::session::{self, Session};
 use meetlog::stream::{self, Handle, Line};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -22,6 +23,7 @@ struct Meetlog {
     session: Option<Session>,
     sessions: Vec<session::Entry>,
     viewing: Option<(String, Vec<String>)>,
+    settings: Option<&'static str>,
 }
 
 fn clock(seconds: f64) -> String {
@@ -56,6 +58,7 @@ impl Meetlog {
             session: None,
             sessions: session::list(),
             viewing: None,
+            settings: None,
         }
     }
 
@@ -76,6 +79,34 @@ impl Meetlog {
         if self.handle.is_some() {
             return;
         }
+        let base = self.config.base_url.clone();
+        self.status = "Checking the endpoint, permissions and input…".to_string();
+        self.settings = None;
+        cx.notify();
+        cx.spawn(|this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                let report = cx
+                    .background_executor()
+                    .spawn(async move { preflight::run(&base) })
+                    .await;
+                this.update(&mut cx, |this, cx| {
+                    if report.ok() {
+                        this.begin(cx);
+                    } else {
+                        eprintln!("preflight: {}", report.summary());
+                        this.status = report.summary();
+                        this.settings = report.fix();
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn begin(&mut self, cx: &mut Context<Self>) {
         let (handle, lines) = match stream::start(self.config.base_url.clone()) {
             Ok(pair) => pair,
             Err(err) => {
@@ -246,7 +277,14 @@ impl Render for Meetlog {
                             .label("Start listening")
                             .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
                     })
-                    .child(Label::new(self.status.clone()).text_sm()),
+                    .child(Label::new(self.status.clone()).text_sm())
+                    .children(self.settings.map(|url| {
+                        Button::new("fix")
+                            .label("Open Settings")
+                            .on_click(move |_, _, _| {
+                                let _ = std::process::Command::new("open").arg(url).spawn();
+                            })
+                    })),
             )
                     .child(
                         div()
