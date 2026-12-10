@@ -16,6 +16,7 @@ next, system audio), sends it to `stt-bridge`, and keeps the transcript on disk.
 | Endpoint | editable in the window, saved to config.json |
 | Pre-flight | endpoint, screen recording and microphone checked before listening |
 | Titles and search | front matter per file, sidebar search over title and body |
+| Navigation | collapsible icon sidebar, Meetings, Meeting detail, Settings |
 | Live transcript (VAD windows) | works, one line per utterance |
 | Meeting title, search, export | not started |
 

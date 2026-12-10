@@ -3,16 +3,24 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Ui {
+    pub sidebar_collapsed: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub base_url: String,
+    pub ui: Ui,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             base_url: crate::bridge::DEFAULT_BASE.to_string(),
+            ui: Ui::default(),
         }
     }
 }
@@ -40,5 +48,26 @@ impl Config {
                 eprintln!("config: {err}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_config_still_loads() {
+        let config: Config = serde_json::from_str(r#"{"base_url":"http://127.0.0.1:9000/v1"}"#).unwrap();
+        assert_eq!(config.base_url, "http://127.0.0.1:9000/v1");
+        assert!(!config.ui.sidebar_collapsed);
+    }
+
+    #[test]
+    fn round_trips_the_sidebar_state() {
+        let mut config = Config::default();
+        config.ui.sidebar_collapsed = true;
+        let text = serde_json::to_string(&config).unwrap();
+        let back: Config = serde_json::from_str(&text).unwrap();
+        assert!(back.ui.sidebar_collapsed);
     }
 }
