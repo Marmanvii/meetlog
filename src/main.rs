@@ -30,6 +30,7 @@ struct Meetlog {
     sessions: Vec<session::Entry>,
     viewing: Option<Open>,
     title_input: Option<Entity<InputState>>,
+    query: Entity<InputState>,
     settings: Option<&'static str>,
     level: f32,
 }
@@ -47,7 +48,21 @@ impl Meetlog {
                 .default_value(config.base_url.clone())
                 .placeholder("http://127.0.0.1:8477/v1")
         });
-        let subscriptions = vec![cx.subscribe_in(&endpoint, window, {
+        let query = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search")
+        });
+        let search_subscription = cx.subscribe_in(&query, window, {
+            let query = query.clone();
+            move |this, _, event: &InputEvent, _window, cx| {
+                if let InputEvent::Change = event {
+                    let text = query.read(cx).value().to_string();
+                    this.sessions = session::search(&text);
+                    cx.notify();
+                }
+            }
+        });
+        let subscriptions = vec![search_subscription, cx.subscribe_in(&endpoint, window, {
             let endpoint = endpoint.clone();
             move |this, _, event: &InputEvent, _window, cx| {
                 if let InputEvent::Change = event {
@@ -67,6 +82,7 @@ impl Meetlog {
             sessions: session::list(),
             viewing: None,
             title_input: None,
+            query,
             settings: None,
             level: 0.0,
         }
@@ -262,6 +278,7 @@ impl Render for Meetlog {
             .p_3()
             .overflow_y_scroll()
             .child(Label::new("Sessions").text_xs())
+            .child(div().child(Input::new(&self.query)).mb_2())
             .child(
                 Button::new("live")
                     .ghost()
@@ -293,9 +310,50 @@ impl Render for Meetlog {
 
         let mut transcript = div().v_flex().gap_2().size_full();
         if let Some(open) = &self.viewing {
-            if let Some(input) = &self.title_input {
-                transcript = transcript.child(Input::new(input));
-            }
+            let for_reveal = open.path.clone();
+            let for_copy = open.path.clone();
+            transcript = transcript.child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .children(self.title_input.as_ref().map(Input::new)),
+                    )
+                    .child(
+                        Button::new("reveal")
+                            .ghost()
+                            .compact()
+                            .label("Reveal")
+                            .on_click(move |_, _, _| {
+                                let _ = std::process::Command::new("open")
+                                    .arg("-R")
+                                    .arg(&for_reveal)
+                                    .spawn();
+                            }),
+                    )
+                    .child(
+                        Button::new("copy")
+                            .ghost()
+                            .compact()
+                            .label("Copy")
+                            .on_click(move |_, _, _| {
+                                if let Ok(text) = std::fs::read_to_string(&for_copy) {
+                                    if let Ok(mut child) = std::process::Command::new("pbcopy")
+                                        .stdin(std::process::Stdio::piped())
+                                        .spawn()
+                                    {
+                                        use std::io::Write;
+                                        if let Some(stdin) = child.stdin.as_mut() {
+                                            let _ = stdin.write_all(text.as_bytes());
+                                        }
+                                    }
+                                }
+                            }),
+                    ),
+            );
             for line in &open.lines {
                 transcript = transcript.child(Label::new(line.clone()).text_sm());
             }

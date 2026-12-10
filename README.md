@@ -14,6 +14,8 @@ next, system audio), sends it to `stt-bridge`, and keeps the transcript on disk.
 | Storage | one markdown file per session in `~/Documents/Meetlog` |
 | Session list | sidebar, reads saved files |
 | Endpoint | editable in the window, saved to config.json |
+| Pre-flight | endpoint, screen recording and microphone checked before listening |
+| Titles and search | front matter per file, sidebar search over title and body |
 | Live transcript (VAD windows) | works, one line per utterance |
 | Meeting title, search, export | not started |
 
@@ -48,8 +50,8 @@ remote endpoint instead.
 1. **M1**: capture button that records and shows the transcript in the window (mic only).
 2. **M2**: system audio via ScreenCaptureKit (done), mic and system in one pass.
 3. **M3**: VAD-gated rolling windows for a live transcript.
-4. **M4**: SQLite store, meeting list, search, markdown export.
-5. **M5**: `.app` packaging, single instance, updater (reuse the one in stt-bridge).
+4. **M4**: titles, search, reveal and copy (done). No SQLite; files are the store.
+5. **M5**: `.app` packaging (done), single instance, updater (reuse the one in stt-bridge).
 
 Known gap: GPUI has no tray/menu-bar support (zed PR #44047 is closed, unmerged), so
 menu-bar presence needs an `NSStatusItem` beside it or a floating always-on-top bar.

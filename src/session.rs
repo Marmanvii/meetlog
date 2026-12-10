@@ -70,6 +70,23 @@ pub fn set_title(path: &Path, title: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn search(query: &str) -> Vec<Entry> {
+    let needle = query.trim().to_lowercase();
+    let entries = list();
+    if needle.is_empty() {
+        return entries;
+    }
+    entries
+        .into_iter()
+        .filter(|entry| {
+            entry.title.to_lowercase().contains(&needle)
+                || std::fs::read_to_string(&entry.path)
+                    .map(|text| text.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+        })
+        .collect()
+}
+
 pub fn read_lines(path: &Path) -> Vec<String> {
     std::fs::read_to_string(path)
         .map(|text| text.lines().map(str::to_string).collect())
