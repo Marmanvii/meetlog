@@ -1,0 +1,48 @@
+# Meetlog
+
+Local-first meeting transcription. A GPUI desktop app that records the mic (and,
+next, system audio), sends it to `stt-bridge`, and keeps the transcript on disk.
+
+Working name — rename freely.
+
+## State
+
+| Piece | Status |
+| --- | --- |
+| Mic capture (48 kHz → 16 kHz mono WAV) | works, `mic_spike` transcribes 10 s end to end |
+| GPUI Kit window with a record button | works |
+| Engine | `stt-bridge` at `http://127.0.0.1:8477/v1` (OpenAI route) |
+| System audio (ScreenCaptureKit) | not started |
+| Live transcript (VAD windows) | not started |
+| Storage, meeting list, export | not started |
+
+## Run
+
+```bash
+# engine (any model the bridge can load)
+open "/Applications/STT-Bridge.app"
+
+# headless audio spike: record 10 s, print the transcript
+cargo run --bin mic_spike
+
+# the app
+cargo run
+```
+
+## Why this shape
+
+The model is the expensive part, so it lives outside the app. `stt-bridge` already
+downloads checkpoints, loads them lazily and releases them after idle, and speaks
+OpenAI and Deepgram. This app is a client: light while idle, and free to point at a
+remote endpoint instead.
+
+## Roadmap
+
+1. **M1** — capture button that records and shows the transcript in the window (mic only).
+2. **M2** — system audio via ScreenCaptureKit, two channels, permission flow.
+3. **M3** — VAD-gated rolling windows for a live transcript.
+4. **M4** — SQLite store, meeting list, search, markdown export.
+5. **M5** — `.app` packaging, single instance, updater (reuse the one in stt-bridge).
+
+Known gap: GPUI has no tray/menu-bar support (zed PR #44047 is closed, unmerged), so
+menu-bar presence needs an `NSStatusItem` beside it or a floating always-on-top bar.
