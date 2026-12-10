@@ -33,8 +33,9 @@ PLIST
 
 cp target/release/meetlog "$APP/Contents/MacOS/meetlog"
 
-# A stable identity keeps the permission grants across rebuilds; ad hoc does not.
-if security find-identity -p codesigning 2>/dev/null | grep -q "Meetlog Dev"; then
+# A stable identity keeps the permission grants across rebuilds, but an untrusted
+# certificate is worse than ad hoc: the grants are shown and then ignored.
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "Meetlog Dev"; then
     codesign --force --sign "Meetlog Dev" "$APP" >/dev/null 2>&1
     echo "built $APP signed with Meetlog Dev"
 else

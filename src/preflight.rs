@@ -77,6 +77,20 @@ fn mic_ok() -> Result<()> {
     }
 }
 
+fn log(line: &str) {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let dir = std::path::PathBuf::from(home).join("Library/Application Support/Meetlog");
+    let _ = std::fs::create_dir_all(&dir);
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("log.txt"))
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
 pub fn run(base: &str) -> Report {
     let mut report = Report {
         bridge: bridge_ok(base).err().map(|err| err.to_string()),
@@ -84,14 +98,17 @@ pub fn run(base: &str) -> Report {
         mic: None,
         settings: None,
     };
+    log(&format!("preflight bridge={:?}", report.bridge));
     if report.bridge.is_some() {
         return report;
     }
     if let Err(err) = system_audio_ok() {
+        log(&format!("preflight audio failed: {err:#}"));
         report.screen = Some(err.to_string());
         report.settings = Some(AUDIO_SETTINGS);
         return report;
     }
+    log("preflight audio ok");
     if let Err(err) = mic_ok() {
         report.mic = Some(err.to_string());
         report.settings = Some(MIC_SETTINGS);
