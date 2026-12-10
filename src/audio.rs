@@ -101,3 +101,28 @@ pub fn wav_16k(recording: &Recording) -> Result<Vec<u8>> {
     }
     Ok(out.into_inner())
 }
+
+/// Two channels at 16 kHz, left padded or trimmed to match.
+pub fn stereo_wav(left: &Recording, right: &Recording) -> Result<Vec<u8>> {
+    let a = resample(&left.samples, left.rate, 16_000);
+    let b = resample(&right.samples, right.rate, 16_000);
+    let frames = a.len().max(b.len());
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = hound::WavWriter::new(&mut out, spec)?;
+        for frame in 0..frames {
+            for side in [&a, &b] {
+                let sample = side.get(frame).copied().unwrap_or(0.0);
+                writer.write_sample((sample.clamp(-1.0, 1.0) * 32767.0) as i16)?;
+            }
+        }
+        writer.finalize()?;
+    }
+    Ok(out.into_inner())
+}

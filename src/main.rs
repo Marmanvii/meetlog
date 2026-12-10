@@ -9,6 +9,7 @@ use gpui_kit::*;
 enum Source {
     Mic,
     System,
+    Meeting,
 }
 
 struct Meetlog {
@@ -34,6 +35,7 @@ impl Meetlog {
         self.status = match source {
             Source::Mic => "Recording 10 s from the default input…",
             Source::System => "Recording 10 s of system audio…",
+            Source::Meeting => "Recording both sides for 10 s…",
         }
         .to_string();
         self.transcript.clear();
@@ -45,6 +47,24 @@ impl Meetlog {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
+                        let base = meetlog::bridge::DEFAULT_BASE;
+                        if let Source::Meeting = source {
+                            let sides = meetlog::meeting::record(10.0)?;
+                            let wav = meetlog::audio::stereo_wav(&sides.mine, &sides.theirs)?;
+                            let channels = meetlog::bridge::listen_channels(&wav, base)?;
+                            let mut text = String::new();
+                            for (index, line) in channels.iter().enumerate() {
+                                if line.trim().is_empty() {
+                                    continue;
+                                }
+                                let who = if index == 0 { "You" } else { "Them" };
+                                text.push_str(who);
+                                text.push_str(": ");
+                                text.push_str(line.trim());
+                                text.push('\n');
+                            }
+                            return Ok(text.trim_end().to_string());
+                        }
                         let recording = match source {
                             Source::Mic => meetlog::audio::record(10.0)?,
                             Source::System => {
@@ -54,9 +74,10 @@ impl Meetlog {
                                     rate: capture.rate,
                                 }
                             }
+                            Source::Meeting => unreachable!(),
                         };
                         let wav = meetlog::audio::wav_16k(&recording)?;
-                        meetlog::bridge::transcribe(&wav, meetlog::bridge::DEFAULT_BASE)
+                        meetlog::bridge::transcribe(&wav, base)
                     })
                     .await;
 
@@ -110,6 +131,14 @@ impl Render for Meetlog {
                             .disabled(self.busy)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.record(Source::System, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("record-meeting")
+                            .label("Record meeting 10 s")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.record(Source::Meeting, cx)
                             })),
                     ),
             )

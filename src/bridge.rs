@@ -34,6 +34,27 @@ pub fn transcribe(wav: &[u8], base: &str) -> Result<String> {
     Ok(json["text"].as_str().unwrap_or_default().to_string())
 }
 
+/// One transcript per channel, in file order.
+pub fn listen_channels(wav: &[u8], base: &str) -> Result<Vec<String>> {
+    let response = ureq::post(&format!("{}/listen", base.trim_end_matches('/')))
+        .header("Content-Type", "audio/wav")
+        .send(wav)
+        .context("bridge request failed")?;
+    let json: serde_json::Value = response.into_body().read_json().context("bridge json")?;
+    let channels = json["results"]["channels"]
+        .as_array()
+        .context("bridge response has no channels")?;
+    Ok(channels
+        .iter()
+        .map(|channel| {
+            channel["alternatives"][0]["transcript"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect())
+}
+
 pub fn health(base: &str) -> Result<serde_json::Value> {
     let response = ureq::get(&format!("{}/health", base.trim_end_matches("/v1")))
         .call()
