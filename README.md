@@ -10,11 +10,15 @@ next, system audio), sends it to `stt-bridge`, and keeps the transcript on disk.
 | Mic capture (48 kHz → 16 kHz mono WAV) | works, `mic_spike` transcribes 10 s end to end |
 | GPUI Kit window with a record button | works |
 | Engine | `stt-bridge` at `http://127.0.0.1:8477/v1` (OpenAI route) |
-| System audio (ScreenCaptureKit) | not started |
+| System audio (ScreenCaptureKit) | works, headless and in the bundle |
 | Live transcript (VAD windows) | not started |
 | Storage, meeting list, export | not started |
 
 ## Run
+
+The app needs Screen Recording permission, which macOS only grants per bundle. Run
+`./scripts/make-app.sh` and open `dist/Meetlog.app` so the permission attaches to
+Meetlog instead of the terminal.
 
 ```bash
 # engine (any model the bridge can load)
@@ -37,7 +41,7 @@ remote endpoint instead.
 ## Roadmap
 
 1. **M1**: capture button that records and shows the transcript in the window (mic only).
-2. **M2**: system audio via ScreenCaptureKit, two channels, permission flow.
+2. **M2**: system audio via ScreenCaptureKit (done), mic and system in one pass.
 3. **M3**: VAD-gated rolling windows for a live transcript.
 4. **M4**: SQLite store, meeting list, search, markdown export.
 5. **M5**: `.app` packaging, single instance, updater (reuse the one in stt-bridge).
