@@ -49,6 +49,7 @@ struct Gate {
     vad: webrtc_vad::Vad,
     channel: usize,
     rate: u32,
+    input_rate: u32,
     pending: Vec<f32>,
     speech: Vec<f32>,
     pre: Vec<f32>,
@@ -62,16 +63,21 @@ struct Gate {
 impl Gate {
     fn new(channel: usize, rate: u32) -> Self {
         use webrtc_vad::{SampleRate, Vad, VadMode};
-        let sample_rate = match rate {
-            8_000 => SampleRate::Rate8kHz,
-            16_000 => SampleRate::Rate16kHz,
-            32_000 => SampleRate::Rate32kHz,
-            _ => SampleRate::Rate48kHz,
+        let (sample_rate, gate_rate) = match rate {
+            8_000 => (SampleRate::Rate8kHz, 8_000),
+            16_000 => (SampleRate::Rate16kHz, 16_000),
+            32_000 => (SampleRate::Rate32kHz, 32_000),
+            48_000 => (SampleRate::Rate48kHz, 48_000),
+            other => {
+                eprintln!("{other} Hz input is resampled to 48 kHz for voice detection");
+                (SampleRate::Rate48kHz, 48_000)
+            }
         };
         Self {
             vad: Vad::new_with_rate_and_mode(sample_rate, VadMode::Aggressive),
             channel,
-            rate,
+            rate: gate_rate,
+            input_rate: rate,
             pending: Vec::new(),
             speech: Vec::new(),
             pre: Vec::new(),
@@ -88,7 +94,12 @@ impl Gate {
     }
 
     fn push(&mut self, samples: &[f32]) -> Vec<Segment> {
-        self.pending.extend_from_slice(samples);
+        if self.input_rate != self.rate {
+            let converted = audio::resample_linear(samples, self.input_rate, self.rate);
+            self.pending.extend_from_slice(&converted);
+        } else {
+            self.pending.extend_from_slice(samples);
+        }
         let frame = self.frame_len();
         let mut done = Vec::new();
         while self.pending.len() >= frame {
@@ -203,7 +214,7 @@ pub fn start(base: String) -> Result<(Handle, Receiver<Line>)> {
         });
     }
 
-    let (work_tx, work_rx) = mpsc::channel::<Segment>();
+    let (work_tx, work_rx) = mpsc::sync_channel::<Segment>(16);
     let (line_tx, line_rx) = mpsc::channel::<Line>();
 
     let started = Instant::now();
@@ -211,8 +222,6 @@ pub fn start(base: String) -> Result<(Handle, Receiver<Line>)> {
         let stop = stop.clone();
         thread::spawn(move || {
             let mut gates: Option<(Gate, Gate)> = None;
-            let mut mic_pos = 0usize;
-            let mut sys_pos = 0usize;
             while !stop.load(Ordering::SeqCst) {
                 if gates.is_none() {
                     if let Some(rate) = *mic_rate.lock().unwrap() {
@@ -220,30 +229,12 @@ pub fn start(base: String) -> Result<(Handle, Receiver<Line>)> {
                     }
                 }
                 if let Some((mine, theirs)) = gates.as_mut() {
-                    let mic_chunk = {
-                        let sink = mic_sink.lock().unwrap();
-                        if sink.len() > mic_pos {
-                            let chunk = sink[mic_pos..].to_vec();
-                            mic_pos = sink.len();
-                            chunk
-                        } else {
-                            Vec::new()
-                        }
-                    };
+                    let mic_chunk = std::mem::take(&mut *mic_sink.lock().unwrap());
                     for mut segment in mine.push(&mic_chunk) {
                         stamp(&started, &mut segment);
                         let _ = work_tx.send(segment);
                     }
-                    let sys_chunk = {
-                        let sink = sys_sink.lock().unwrap();
-                        if sink.len() > sys_pos {
-                            let chunk = sink[sys_pos..].to_vec();
-                            sys_pos = sink.len();
-                            chunk
-                        } else {
-                            Vec::new()
-                        }
-                    };
+                    let sys_chunk = std::mem::take(&mut *sys_sink.lock().unwrap());
                     for mut segment in theirs.push(&sys_chunk) {
                         stamp(&started, &mut segment);
                         let _ = work_tx.send(segment);
@@ -255,10 +246,10 @@ pub fn start(base: String) -> Result<(Handle, Receiver<Line>)> {
     }
 
     thread::spawn(move || {
-        let mut pending: [Option<(Line, Instant)>; 2] = [None, None];
+        let mut pending: Option<(Line, Instant)> = None;
         let mut emitted: Vec<(usize, f64, String)> = Vec::new();
         loop {
-            match work_rx.recv_timeout(Duration::from_millis(150)) {
+            match work_rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(segment) => {
                     let seconds = segment.samples.len() as f32 / segment.rate as f32;
                     let rms = (segment
@@ -280,43 +271,40 @@ pub fn start(base: String) -> Result<(Handle, Receiver<Line>)> {
                     };
                     match bridge::transcribe(&wav, &base) {
                         Ok(text) if !text.trim().is_empty() => {
-                            let channel = segment.channel;
                             let line = Line {
-                                channel,
+                                channel: segment.channel,
                                 at: segment.at,
                                 text: text.trim().to_string(),
                             };
-                            if let Some(old) = pending[channel].take() {
-                                emit(old.0, &mut emitted, &line_tx);
+                            if line.channel == 1 {
+                                emit(line, &mut emitted, &line_tx);
+                            } else {
+                                if let Some((old, _)) = pending.take() {
+                                    emit(old, &mut emitted, &line_tx);
+                                }
+                                pending = Some((line, Instant::now()));
                             }
-                            pending[channel] = Some((line, Instant::now()));
                         }
                         Ok(_) => {}
                         Err(err) => eprintln!("bridge: {err:#}"),
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-
-            if let (Some((mine, _)), Some((theirs, _))) = (&pending[0], &pending[1]) {
-                if same_speech(&mine.text, &theirs.text) && (mine.at - theirs.at).abs() < 3.0 {
-                    let theirs = pending[1].take().unwrap().0;
-                    pending[0] = None;
-                    emit(theirs, &mut emitted, &line_tx);
-                    continue;
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Some((line, _)) = pending.take() {
+                        emit(line, &mut emitted, &line_tx);
+                    }
+                    break;
                 }
             }
 
-            for slot in 0..2 {
-                let expired = pending[slot]
-                    .as_ref()
-                    .map(|(_, seen)| seen.elapsed() >= Duration::from_millis(1500))
-                    .unwrap_or(false);
-                if expired {
-                    let (line, _) = pending[slot].take().unwrap();
-                    emit(line, &mut emitted, &line_tx);
-                }
+            let held = pending
+                .as_ref()
+                .map(|(_, seen)| seen.elapsed() >= Duration::from_millis(2000))
+                .unwrap_or(false);
+            if held {
+                let (line, _) = pending.take().unwrap();
+                emit(line, &mut emitted, &line_tx);
             }
         }
     });
@@ -325,11 +313,15 @@ pub fn start(base: String) -> Result<(Handle, Receiver<Line>)> {
 }
 
 fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
+    let mut words: Vec<String> = text
+        .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(str::to_string)
-        .collect()
+        .collect();
+    words.sort();
+    words.dedup();
+    words
 }
 
 fn same_speech(a: &str, b: &str) -> bool {
@@ -355,4 +347,55 @@ fn emit(line: Line, emitted: &mut Vec<(usize, f64, String)>, tx: &Sender<Line>) 
         emitted.remove(0);
     }
     let _ = tx.send(line);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(frames: usize, rate: u32) -> Vec<f32> {
+        let per_frame = rate as usize * FRAME_MS as usize / 1000;
+        (0..frames * per_frame)
+            .map(|index| {
+                let t = index as f32 / rate as f32;
+                (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.4
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_phrase_becomes_one_segment() {
+        let mut gate = Gate::new(0, 48_000);
+        let mut segments = gate.push(&tone(20, 48_000));
+        segments.extend(gate.push(&vec![0.0; 48_000 * 20 * 30 / 1000]));
+        assert_eq!(segments.len(), 1);
+        assert!(segments[0].samples.len() > 48_000 / 2);
+    }
+
+    #[test]
+    fn silence_is_not_speech() {
+        let mut gate = Gate::new(0, 48_000);
+        let silence = vec![0.0; 48_000 * 20 * 30 / 1000];
+        assert!(gate.push(&silence).is_empty());
+    }
+
+    #[test]
+    fn odd_rates_still_detect_speech() {
+        let mut gate = Gate::new(0, 44_100);
+        let mut segments = gate.push(&tone(20, 44_100));
+        segments.extend(gate.push(&vec![0.0; 44_100 * 20 * 30 / 1000]));
+        assert_eq!(segments.len(), 1);
+    }
+
+    #[test]
+    fn the_same_words_match_across_channels() {
+        assert!(same_speech(
+            "Punto 1. El presupuesto del trimestre.",
+            "punto 1 el presupuesto del trimestre"
+        ));
+        assert!(!same_speech(
+            "Punto 1. El presupuesto del trimestre.",
+            "Contratar a dos ingenieros"
+        ));
+    }
 }

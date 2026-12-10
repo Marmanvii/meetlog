@@ -75,7 +75,55 @@ fn to_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
         .collect()
 }
 
+/// Windowed sinc resampling. A plain linear pass folds everything above the
+/// output Nyquist back into the speech band, which is where sibilants live.
 pub fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
+    const TAPS: usize = 31;
+    if from == to || samples.is_empty() {
+        return samples.to_vec();
+    }
+    let cutoff = 0.45 * to as f32 / from as f32;
+    let ratio = from as f64 / to as f64;
+    let out_len = (samples.len() as f64 / ratio).floor() as usize;
+    let half = (TAPS as isize - 1) / 2;
+
+    (0..out_len)
+        .map(|index| {
+            let center = index as f64 * ratio;
+            let base = center.floor() as isize;
+            let frac = (center - base as f64) as f32;
+            let mut value = 0.0;
+            let mut weight_sum = 0.0;
+            for tap in 0..TAPS {
+                let distance = (tap as isize - half) as f32 - frac;
+                let sinc = if distance.abs() < 1e-6 {
+                    2.0 * cutoff
+                } else {
+                    (2.0 * std::f32::consts::PI * cutoff * distance).sin()
+                        / (std::f32::consts::PI * distance)
+                };
+                let window = 0.54
+                    - 0.46
+                        * (2.0 * std::f32::consts::PI * tap as f32 / (TAPS as f32 - 1.0)).cos();
+                let weight = sinc * window;
+                let position = base + tap as isize - half;
+                let sample = samples
+                    .get(position.clamp(0, samples.len() as isize - 1) as usize)
+                    .copied()
+                    .unwrap_or(0.0);
+                value += sample * weight;
+                weight_sum += weight;
+            }
+            if weight_sum.abs() > 1e-9 {
+                value / weight_sum
+            } else {
+                value
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn resample_linear(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
     if from == to || samples.is_empty() {
         return samples.to_vec();
     }
@@ -136,4 +184,40 @@ pub fn stereo_wav(left: &Recording, right: &Recording) -> Result<Vec<u8>> {
         writer.finalize()?;
     }
     Ok(out.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(freq: f32, rate: u32, samples: usize) -> Vec<f32> {
+        (0..samples)
+            .map(|index| (2.0 * std::f32::consts::PI * freq * index as f32 / rate as f32).sin())
+            .collect()
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn keeps_the_speech_band() {
+        let input = sine(1_000.0, 48_000, 16_000);
+        let output = resample(&input, 48_000, 16_000);
+        assert!((rms(&output) - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.1);
+    }
+
+    #[test]
+    fn silence_stays_silent() {
+        let input = vec![0.0f32; 16_000];
+        let output = resample(&input, 48_000, 16_000);
+        assert!(rms(&output) < 1e-6);
+    }
+
+    #[test]
+    fn rejects_what_would_alias() {
+        let input = sine(10_000.0, 48_000, 16_000);
+        let output = resample(&input, 48_000, 16_000);
+        assert!(rms(&output) < 0.05, "aliased energy leaked through: {}", rms(&output));
+    }
 }

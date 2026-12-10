@@ -1,8 +1,17 @@
 //! Talks to stt-bridge over its OpenAI-compatible route.
 
 use anyhow::{Context, Result};
+use std::time::Duration;
 
 pub const DEFAULT_BASE: &str = "http://127.0.0.1:8477/v1";
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(90)))
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .build()
+        .into()
+}
 
 pub fn transcribe(wav: &[u8], base: &str) -> Result<String> {
     const BOUNDARY: &str = "----meetlog-boundary";
@@ -23,7 +32,8 @@ pub fn transcribe(wav: &[u8], base: &str) -> Result<String> {
         .as_bytes(),
     );
 
-    let response = ureq::post(&format!("{}/audio/transcriptions", base.trim_end_matches('/')))
+    let response = agent()
+        .post(&format!("{}/audio/transcriptions", base.trim_end_matches('/')))
         .header(
             "Content-Type",
             &format!("multipart/form-data; boundary={BOUNDARY}"),
@@ -36,7 +46,8 @@ pub fn transcribe(wav: &[u8], base: &str) -> Result<String> {
 
 /// One transcript per channel, in file order.
 pub fn listen_channels(wav: &[u8], base: &str) -> Result<Vec<String>> {
-    let response = ureq::post(&format!("{}/listen", base.trim_end_matches('/')))
+    let response = agent()
+        .post(&format!("{}/listen", base.trim_end_matches('/')))
         .header("Content-Type", "audio/wav")
         .send(wav)
         .context("bridge request failed")?;
@@ -56,7 +67,8 @@ pub fn listen_channels(wav: &[u8], base: &str) -> Result<Vec<String>> {
 }
 
 pub fn health(base: &str) -> Result<serde_json::Value> {
-    let response = ureq::get(&format!("{}/health", base.trim_end_matches("/v1")))
+    let response = agent()
+        .get(&format!("{}/health", base.trim_end_matches("/v1")))
         .call()
         .context("bridge unreachable")?;
     Ok(response.into_body().read_json()?)
