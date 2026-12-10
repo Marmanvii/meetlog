@@ -13,3 +13,4 @@ ureq = { version = "3", features = ["json"] }
 gpui-kit = "0.13.0"
 screencapturekit = "12"
 webrtc-vad = "0.4"
+time = { version = "0.3", features = ["local-offset"] }

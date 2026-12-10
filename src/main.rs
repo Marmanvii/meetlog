@@ -5,6 +5,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::*;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::*;
+use meetlog::session::Session;
 use meetlog::stream::{self, Handle, Line};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -13,6 +14,7 @@ struct Meetlog {
     status: String,
     lines: Vec<Line>,
     handle: Option<Handle>,
+    session: Option<Session>,
 }
 
 fn clock(seconds: f64) -> String {
@@ -26,7 +28,21 @@ impl Meetlog {
             status: "Stopped".to_string(),
             lines: Vec::new(),
             handle: None,
+            session: None,
         }
+    }
+
+    fn autostart(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(|this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                cx.background_executor()
+                    .timer(Duration::from_millis(800))
+                    .await;
+                this.update(&mut cx, |this, cx| this.start(cx)).ok();
+            }
+        })
+        .detach();
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -41,47 +57,63 @@ impl Meetlog {
                 return;
             }
         };
+        let session = match Session::create() {
+            Ok(session) => session,
+            Err(err) => {
+                self.status = format!("Could not create the note: {err:#}");
+                cx.notify();
+                return;
+            }
+        };
         self.handle = Some(handle);
-        self.status = "Listening".to_string();
+        self.status = format!("Listening, writing {}", session.file_name());
+        self.session = Some(session);
         self.lines.clear();
         cx.notify();
-        self.pump(lines, cx);
+        pump(lines, cx);
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.handle.take() {
             handle.stop();
         }
+        self.session = None;
         self.status = "Stopped".to_string();
         cx.notify();
     }
 
-    fn pump(&mut self, lines: Receiver<Line>, cx: &mut Context<Self>) {
-        cx.spawn(|this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let mut cx = cx.clone();
-            async move {
-                loop {
-                    match lines.recv_timeout(Duration::from_millis(150)) {
-                        Ok(line) => {
-                            let updated = this.update(&mut cx, |this, cx| {
-                                this.lines.push(line);
-                                cx.notify();
-                            });
-                            if updated.is_err() {
-                                break;
+}
+
+fn pump(lines: Receiver<Line>, cx: &mut Context<Meetlog>) {
+    cx.spawn(|this: WeakEntity<Meetlog>, cx: &mut AsyncApp| {
+        let mut cx = cx.clone();
+        async move {
+            loop {
+                match lines.recv_timeout(Duration::from_millis(150)) {
+                    Ok(line) => {
+                        let updated = this.update(&mut cx, |this, cx| {
+                            if let Some(session) = this.session.as_mut() {
+                                if let Err(err) = session.append(line.channel, line.at, &line.text) {
+                                    eprintln!("session: {err:#}");
+                                }
                             }
+                            this.lines.push(line);
+                            cx.notify();
+                        });
+                        if updated.is_err() {
+                            break;
                         }
-                        Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => break,
                     }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(40))
-                        .await;
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
                 }
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
             }
-        })
-        .detach();
-    }
+        }
+    })
+    .detach();
 }
 
 impl Render for Meetlog {
@@ -152,9 +184,11 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| Meetlog::new())
-            })
-            .detach_and_log_err(cx);
+            let view = cx.new(|_| Meetlog::new());
+            if std::env::var("MEETLOG_AUTOSTART").is_ok() {
+                view.update(cx, |this, cx| this.autostart(cx));
+            }
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, _| view.clone())
+                .detach_and_log_err(cx);
         });
 }
