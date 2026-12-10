@@ -5,6 +5,8 @@ use screencapturekit::prelude::*;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub const AUDIO_RATE: u32 = 48_000;
+
 pub struct Capture {
     pub samples: Vec<f32>,
     pub rate: u32,
@@ -70,7 +72,8 @@ impl SCStreamOutputTrait for Tap {
     }
 }
 
-pub fn record(seconds: f32) -> Result<Capture> {
+/// Starts the tap; the caller stops it when done.
+pub fn start(sink: Sink) -> Result<SCStream> {
     let content = SCShareableContent::get().context(
         "screen capture unavailable. Grant Screen Recording to this terminal in System Settings > Privacy & Security.",
     )?;
@@ -85,7 +88,7 @@ pub fn record(seconds: f32) -> Result<Capture> {
         .with_excluding_windows(&[])
         .build()?;
 
-    let rate = 48_000u32;
+    let rate = AUDIO_RATE;
     let config = SCStreamConfiguration::new()
         .with_width(2)
         .with_height(2)
@@ -94,20 +97,23 @@ pub fn record(seconds: f32) -> Result<Capture> {
         .with_sample_rate(rate as i32)
         .with_channel_count(2);
 
-    let sink: Sink = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::new(Mutex::new(false));
     let tap = Tap {
-        sink: sink.clone(),
+        sink,
         rate,
-        seen,
+        seen: Arc::new(Mutex::new(false)),
     };
 
     let mut stream = SCStream::new(&filter, &config)?;
     stream.add_output_handler(tap, SCStreamOutputType::Audio)?;
     stream.start_capture()?;
-    std::thread::sleep(Duration::from_secs_f32(seconds));
-    stream.stop_capture()?;
+    Ok(stream)
+}
 
+pub fn record(seconds: f32) -> Result<Capture> {
+    let sink: Sink = Arc::new(Mutex::new(Vec::new()));
+    let stream = start(sink.clone())?;
+    std::thread::sleep(Duration::from_secs_f32(seconds));
+    stream.stop_capture().ok();
     let samples = std::mem::take(&mut *sink.lock().unwrap());
-    Ok(Capture { samples, rate })
+    Ok(Capture { samples, rate: AUDIO_RATE })
 }

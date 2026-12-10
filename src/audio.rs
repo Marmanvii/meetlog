@@ -10,7 +10,8 @@ pub struct Recording {
     pub rate: u32,
 }
 
-pub fn record(seconds: f32) -> Result<Recording> {
+/// Keeps the input open and appends mono samples to `sink`.
+pub fn open_mic(sink: Arc<Mutex<Vec<f32>>>) -> Result<(cpal::Stream, u32)> {
     let host = cpal::default_host();
     let device = host
         .default_input_device()
@@ -20,38 +21,48 @@ pub fn record(seconds: f32) -> Result<Recording> {
     let config: cpal::StreamConfig = supported.clone().into();
     let channels = config.channels as usize;
 
-    let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
-    let sink = buffer.clone();
     let on_error = |err| eprintln!("audio: {err}");
 
     let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => device.build_input_stream(
-            config.clone(),
-            move |data: &[f32], _: &_| sink.lock().unwrap().extend_from_slice(data),
-            on_error,
-            None,
-        )?,
-        cpal::SampleFormat::I16 => device.build_input_stream(
-            config.clone(),
-            move |data: &[i16], _: &_| {
-                let mut sink = sink.lock().unwrap();
-                sink.extend(data.iter().map(|s| *s as f32 / 32768.0));
-            },
-            on_error,
-            None,
-        )?,
+        cpal::SampleFormat::F32 => {
+            let sink = sink.clone();
+            device.build_input_stream(
+                config.clone(),
+                move |data: &[f32], _: &_| {
+                    let mono = to_mono(data, channels);
+                    sink.lock().unwrap().extend_from_slice(&mono);
+                },
+                on_error,
+                None,
+            )?
+        }
+        cpal::SampleFormat::I16 => {
+            let sink = sink.clone();
+            device.build_input_stream(
+                config.clone(),
+                move |data: &[i16], _: &_| {
+                    let floats: Vec<f32> = data.iter().map(|s| *s as f32 / 32768.0).collect();
+                    let mono = to_mono(&floats, channels);
+                    sink.lock().unwrap().extend_from_slice(&mono);
+                },
+                on_error,
+                None,
+            )?
+        }
         other => return Err(anyhow!("unsupported sample format {other:?}")),
     };
 
+    Ok((stream, rate))
+}
+
+pub fn record(seconds: f32) -> Result<Recording> {
+    let sink = Arc::new(Mutex::new(Vec::new()));
+    let (stream, rate) = open_mic(sink.clone())?;
     stream.play()?;
     std::thread::sleep(Duration::from_secs_f32(seconds));
     drop(stream);
-
-    let raw = buffer.lock().unwrap().clone();
-    Ok(Recording {
-        samples: to_mono(&raw, channels),
-        rate,
-    })
+    let samples = std::mem::take(&mut *sink.lock().unwrap());
+    Ok(Recording { samples, rate })
 }
 
 fn to_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {

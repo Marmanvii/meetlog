@@ -3,97 +3,81 @@ extern crate gpui_kit as gpui;
 use gpui_kit::component::button::*;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::*;
+use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::*;
-
-#[derive(Clone, Copy)]
-enum Source {
-    Mic,
-    System,
-    Meeting,
-}
+use meetlog::stream::{self, Handle, Line};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
 
 struct Meetlog {
     status: String,
-    transcript: String,
-    busy: bool,
+    lines: Vec<Line>,
+    handle: Option<Handle>,
+}
+
+fn clock(seconds: f64) -> String {
+    let total = seconds.max(0.0) as u64;
+    format!("{:02}:{:02}", total / 60, total % 60)
 }
 
 impl Meetlog {
     fn new() -> Self {
         Self {
-            status: "Ready. Start the bridge, then record.".to_string(),
-            transcript: String::new(),
-            busy: false,
+            status: "Stopped".to_string(),
+            lines: Vec::new(),
+            handle: None,
         }
     }
 
-    fn record(&mut self, source: Source, cx: &mut Context<Self>) {
-        if self.busy {
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if self.handle.is_some() {
             return;
         }
-        self.busy = true;
-        self.status = match source {
-            Source::Mic => "Recording 10 s from the default input…",
-            Source::System => "Recording 10 s of system audio…",
-            Source::Meeting => "Recording both sides for 10 s…",
-        }
-        .to_string();
-        self.transcript.clear();
+        let (handle, lines) = match stream::start() {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.status = format!("Could not start: {err:#}");
+                cx.notify();
+                return;
+            }
+        };
+        self.handle = Some(handle);
+        self.status = "Listening".to_string();
+        self.lines.clear();
         cx.notify();
+        self.pump(lines, cx);
+    }
 
-        cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.handle.take() {
+            handle.stop();
+        }
+        self.status = "Stopped".to_string();
+        cx.notify();
+    }
+
+    fn pump(&mut self, lines: Receiver<Line>, cx: &mut Context<Self>) {
+        cx.spawn(|this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let base = meetlog::bridge::DEFAULT_BASE;
-                        if let Source::Meeting = source {
-                            let sides = meetlog::meeting::record(10.0)?;
-                            let wav = meetlog::audio::stereo_wav(&sides.mine, &sides.theirs)?;
-                            let channels = meetlog::bridge::listen_channels(&wav, base)?;
-                            let mut text = String::new();
-                            for (index, line) in channels.iter().enumerate() {
-                                if line.trim().is_empty() {
-                                    continue;
-                                }
-                                let who = if index == 0 { "You" } else { "Them" };
-                                text.push_str(who);
-                                text.push_str(": ");
-                                text.push_str(line.trim());
-                                text.push('\n');
+                loop {
+                    match lines.recv_timeout(Duration::from_millis(150)) {
+                        Ok(line) => {
+                            let updated = this.update(&mut cx, |this, cx| {
+                                this.lines.push(line);
+                                cx.notify();
+                            });
+                            if updated.is_err() {
+                                break;
                             }
-                            return Ok(text.trim_end().to_string());
                         }
-                        let recording = match source {
-                            Source::Mic => meetlog::audio::record(10.0)?,
-                            Source::System => {
-                                let capture = meetlog::system::record(10.0)?;
-                                meetlog::audio::Recording {
-                                    samples: capture.samples,
-                                    rate: capture.rate,
-                                }
-                            }
-                            Source::Meeting => unreachable!(),
-                        };
-                        let wav = meetlog::audio::wav_16k(&recording)?;
-                        meetlog::bridge::transcribe(&wav, base)
-                    })
-                    .await;
-
-                this.update(&mut cx, |this, cx| {
-                    this.busy = false;
-                    match result {
-                        Ok(text) => {
-                            this.status = "Transcribed".to_string();
-                            this.transcript = text.clone();
-                            meetlog::store::save_last(&text).ok();
-                        }
-                        Err(err) => this.status = format!("Failed: {err:#}"),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
                     }
-                    cx.notify();
-                })
-                .ok();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(40))
+                        .await;
+                }
             }
         })
         .detach();
@@ -102,58 +86,63 @@ impl Meetlog {
 
 impl Render for Meetlog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = if self.busy {
-            "Recording…"
-        } else {
-            "Record 10 s"
-        };
+        let listening = self.handle.is_some();
+
+        let mut transcript = div().v_flex().gap_2().size_full();
+        if self.lines.is_empty() {
+            transcript = transcript.child(Label::new(if listening {
+                "Waiting for speech."
+            } else {
+                "Start listening to collect a transcript."
+            }));
+        }
+        for line in &self.lines {
+            let who = if line.channel == 0 { "You" } else { "Them" };
+            transcript = transcript.child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(Label::new(who).text_xs().w_12())
+                    .child(Label::new(clock(line.at)).text_xs().w_12())
+                    .child(Label::new(line.text.clone()).text_sm()),
+            );
+        }
+
         div()
             .v_flex()
             .gap_3()
             .p_6()
             .size_full()
             .child(Label::new("Meetlog").text_xl())
-            .child(Label::new(self.status.clone()).text_sm())
             .child(
                 div()
                     .h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("record")
+                    .gap_3()
+                    .items_center()
+                    .child(if listening {
+                        Button::new("stop")
                             .primary()
-                            .label(label)
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.record(Source::Mic, cx))),
-                    )
-                    .child(
-                        Button::new("record-system")
-                            .label("Record system 10 s")
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.record(Source::System, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("record-meeting")
-                            .label("Record meeting 10 s")
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.record(Source::Meeting, cx)
-                            })),
-                    ),
+                            .label("Stop")
+                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                    } else {
+                        Button::new("start")
+                            .primary()
+                            .label("Start listening")
+                            .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                    })
+                    .child(Label::new(self.status.clone()).text_sm()),
             )
             .child(
                 div()
+                    .id("transcript")
                     .flex_1()
                     .w_full()
                     .p_3()
                     .rounded_md()
+                    .overflow_y_scroll()
                     .bg(cx.theme().muted)
-                    .child(Label::new(if self.transcript.is_empty() {
-                        "The transcript will appear here.".to_string()
-                    } else {
-                        self.transcript.clone()
-                    })),
+                    .child(transcript),
             )
     }
 }
