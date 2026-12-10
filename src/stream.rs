@@ -164,7 +164,7 @@ impl Gate {
     }
 }
 
-pub fn start() -> Result<(Handle, Receiver<Line>)> {
+pub fn start(base: String) -> Result<(Handle, Receiver<Line>)> {
     let stop = Arc::new(AtomicBool::new(false));
     let mic_sink: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
     let sys_sink: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
@@ -278,7 +278,7 @@ pub fn start() -> Result<(Handle, Receiver<Line>)> {
                     let Ok(wav) = audio::wav_16k(&recording) else {
                         continue;
                     };
-                    match bridge::transcribe(&wav, bridge::DEFAULT_BASE) {
+                    match bridge::transcribe(&wav, &base) {
                         Ok(text) if !text.trim().is_empty() => {
                             let channel = segment.channel;
                             let line = Line {

@@ -1,16 +1,21 @@
 extern crate gpui_kit as gpui;
 
 use gpui_kit::component::button::*;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::*;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::*;
+use meetlog::config::Config;
 use meetlog::session::{self, Session};
 use meetlog::stream::{self, Handle, Line};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 struct Meetlog {
+    config: Config,
+    endpoint: Entity<InputState>,
+    subscriptions: Vec<Subscription>,
     status: String,
     lines: Vec<Line>,
     handle: Option<Handle>,
@@ -25,8 +30,26 @@ fn clock(seconds: f64) -> String {
 }
 
 impl Meetlog {
-    fn new() -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let config = Config::load();
+        let endpoint = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(config.base_url.clone())
+                .placeholder("http://127.0.0.1:8477/v1")
+        });
+        let subscriptions = vec![cx.subscribe_in(&endpoint, window, {
+            let endpoint = endpoint.clone();
+            move |this, _, event: &InputEvent, _window, cx| {
+                if let InputEvent::Change = event {
+                    this.config.base_url = endpoint.read(cx).value().to_string();
+                    this.config.save();
+                }
+            }
+        })];
         Self {
+            config,
+            endpoint,
+            subscriptions,
             status: "Stopped".to_string(),
             lines: Vec::new(),
             handle: None,
@@ -53,7 +76,7 @@ impl Meetlog {
         if self.handle.is_some() {
             return;
         }
-        let (handle, lines) = match stream::start() {
+        let (handle, lines) = match stream::start(self.config.base_url.clone()) {
             Ok(pair) => pair,
             Err(err) => {
                 self.status = format!("Could not start: {err:#}");
@@ -200,6 +223,14 @@ impl Render for Meetlog {
                     .h_full()
                     .child(Label::new("Meetlog").text_xl())
                     .child(
+                        div()
+                            .h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(Label::new("Endpoint").text_xs())
+                            .child(div().flex_1().child(Input::new(&self.endpoint))),
+                    )
+                    .child(
                 div()
                     .h_flex()
                     .gap_3()
@@ -237,11 +268,13 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let view = cx.new(|_| Meetlog::new());
-            if std::env::var("MEETLOG_AUTOSTART").is_ok() {
-                view.update(cx, |this, cx| this.autostart(cx));
-            }
-            gpui_kit::open_window(WindowOptions::default(), cx, move |_, _| view.clone())
-                .detach_and_log_err(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let view = cx.new(|cx| Meetlog::new(window, cx));
+                if std::env::var("MEETLOG_AUTOSTART").is_ok() {
+                    view.update(cx, |this, cx| this.autostart(cx));
+                }
+                view
+            })
+            .detach_and_log_err(cx);
         });
 }

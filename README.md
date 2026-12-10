@@ -11,8 +11,11 @@ next, system audio), sends it to `stt-bridge`, and keeps the transcript on disk.
 | GPUI Kit window with a record button | works |
 | Engine | `stt-bridge` at `http://127.0.0.1:8477/v1` (OpenAI route) |
 | System audio (ScreenCaptureKit) | works, headless and in the bundle |
-| Live transcript (VAD windows) | not started |
-| Storage, meeting list, export | not started |
+| Storage | one markdown file per session in `~/Documents/Meetlog` |
+| Session list | sidebar, reads saved files |
+| Endpoint | editable in the window, saved to config.json |
+| Live transcript (VAD windows) | works, one line per utterance |
+| Meeting title, search, export | not started |
 
 ## Run
 
