@@ -226,7 +226,7 @@ pub fn start() -> Result<(Handle, Receiver<Line>)> {
                 }
                 if let Some((mine, theirs)) = gates.as_mut() {
                     let mic_chunk = {
-                        let mut sink = mic_sink.lock().unwrap();
+                        let sink = mic_sink.lock().unwrap();
                         if sink.len() > mic_pos {
                             let chunk = sink[mic_pos..].to_vec();
                             mic_pos = sink.len();
@@ -243,7 +243,7 @@ pub fn start() -> Result<(Handle, Receiver<Line>)> {
                         let _ = work_tx.send(segment);
                     }
                     let sys_chunk = {
-                        let mut sink = sys_sink.lock().unwrap();
+                        let sink = sys_sink.lock().unwrap();
                         if sink.len() > sys_pos {
                             let chunk = sink[sys_pos..].to_vec();
                             sys_pos = sink.len();
