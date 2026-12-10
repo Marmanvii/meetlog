@@ -14,7 +14,10 @@ pub struct Entry {
 }
 
 pub fn list() -> Vec<Entry> {
-    let dir = directory();
+    list_in(&directory())
+}
+
+pub fn list_in(dir: &Path) -> Vec<Entry> {
     let mut entries = Vec::new();
     if let Ok(read) = std::fs::read_dir(&dir) {
         for item in read.flatten() {
@@ -71,8 +74,12 @@ pub fn set_title(path: &Path, title: &str) -> Result<()> {
 }
 
 pub fn search(query: &str) -> Vec<Entry> {
+    search_in(&directory(), query)
+}
+
+pub fn search_in(dir: &Path, query: &str) -> Vec<Entry> {
     let needle = query.trim().to_lowercase();
-    let entries = list();
+    let entries = list_in(dir);
     if needle.is_empty() {
         return entries;
     }
@@ -117,15 +124,21 @@ impl Session {
     pub fn create_in(dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&dir)?;
         let started = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
-        let name = format!(
-            "{:04}-{:02}-{:02}-{:02}{:02}.md",
+        let stem = format!(
+            "{:04}-{:02}-{:02}-{:02}{:02}{:02}",
             started.year(),
             u8::from(started.month()),
             started.day(),
             started.hour(),
-            started.minute()
+            started.minute(),
+            started.second()
         );
-        let path = dir.join(name);
+        let mut path = dir.join(format!("{stem}.md"));
+        let mut attempt = 2;
+        while path.exists() {
+            path = dir.join(format!("{stem}-{attempt}.md"));
+            attempt += 1;
+        }
         let mut file = File::create(&path)?;
         writeln!(
             file,
@@ -174,6 +187,22 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_finds_titles_and_bodies() {
+        let dir = std::env::temp_dir().join("meetlog-search-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut budget = Session::create_in(dir.clone()).unwrap();
+        budget.append(0, 1.0, "the quarterly budget").unwrap();
+        let mut hiring = Session::create_in(dir.clone()).unwrap();
+        hiring.append(1, 1.0, "two engineers").unwrap();
+        set_title(hiring.path(), "Hiring plan").unwrap();
+
+        assert_eq!(search_in(&dir, "budget").len(), 1);
+        assert_eq!(search_in(&dir, "hiring").len(), 1);
+        assert_eq!(search_in(&dir, "").len(), 2);
+        assert_eq!(search_in(&dir, "nothing here").len(), 0);
+    }
 
     #[test]
     fn titles_round_trip() {
