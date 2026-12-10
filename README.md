@@ -3,8 +3,6 @@
 Local-first meeting transcription. A GPUI desktop app that records the mic (and,
 next, system audio), sends it to `stt-bridge`, and keeps the transcript on disk.
 
-Working name — rename freely.
-
 ## State
 
 | Piece | Status |
@@ -38,11 +36,11 @@ remote endpoint instead.
 
 ## Roadmap
 
-1. **M1** — capture button that records and shows the transcript in the window (mic only).
-2. **M2** — system audio via ScreenCaptureKit, two channels, permission flow.
-3. **M3** — VAD-gated rolling windows for a live transcript.
-4. **M4** — SQLite store, meeting list, search, markdown export.
-5. **M5** — `.app` packaging, single instance, updater (reuse the one in stt-bridge).
+1. **M1**: capture button that records and shows the transcript in the window (mic only).
+2. **M2**: system audio via ScreenCaptureKit, two channels, permission flow.
+3. **M3**: VAD-gated rolling windows for a live transcript.
+4. **M4**: SQLite store, meeting list, search, markdown export.
+5. **M5**: `.app` packaging, single instance, updater (reuse the one in stt-bridge).
 
 Known gap: GPUI has no tray/menu-bar support (zed PR #44047 is closed, unmerged), so
 menu-bar presence needs an `NSStatusItem` beside it or a floating always-on-top bar.
