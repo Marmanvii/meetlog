@@ -9,7 +9,9 @@ APP=dist/Meetlog.app
 rm -rf dist
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -19,7 +21,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>dev.marmanvii.meetlog</string>
     <key>CFBundleExecutable</key><string>meetlog</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -30,5 +32,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 
 cp target/release/meetlog "$APP/Contents/MacOS/meetlog"
-codesign --force --sign - "$APP" >/dev/null 2>&1
-echo "built $APP"
+
+# A stable identity keeps the permission grants across rebuilds; ad hoc does not.
+if security find-identity -p codesigning 2>/dev/null | grep -q "Meetlog Dev"; then
+    codesign --force --sign "Meetlog Dev" "$APP" >/dev/null 2>&1
+    echo "built $APP signed with Meetlog Dev"
+else
+    codesign --force --sign - "$APP" >/dev/null 2>&1
+    echo "built $APP signed ad hoc, so macOS may ask for permissions again"
+fi

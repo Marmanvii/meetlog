@@ -21,7 +21,9 @@ next, system audio), sends it to `stt-bridge`, and keeps the transcript on disk.
 
 The app needs Screen Recording permission, which macOS only grants per bundle. Run
 `./scripts/make-app.sh` and open `dist/Meetlog.app` so the permission attaches to
-Meetlog instead of the terminal.
+Meetlog instead of the terminal. Run `./scripts/make-signing-identity.sh` once first:
+it installs a local signing certificate, and the permission grants then survive
+rebuilds instead of resetting on every ad hoc signature.
 
 ```bash
 # engine (any model the bridge can load)
