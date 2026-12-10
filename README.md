@@ -22,7 +22,8 @@ next, system audio), sends it to `stt-bridge`, and keeps the transcript on disk.
 
 ## Run
 
-The app needs Screen Recording permission, which macOS only grants per bundle. Run
+The app needs Screen Recording permission, not just the separate System Audio
+Recording grant, because ScreenCaptureKit builds its filter from a display. Run
 `./scripts/make-app.sh` and open `dist/Meetlog.app` so the permission attaches to
 Meetlog instead of the terminal. Run `./scripts/make-signing-identity.sh` once first:
 it installs a local signing certificate, and the permission grants then survive
