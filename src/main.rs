@@ -5,7 +5,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::*;
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::*;
-use meetlog::session::Session;
+use meetlog::session::{self, Session};
 use meetlog::stream::{self, Handle, Line};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -15,6 +15,8 @@ struct Meetlog {
     lines: Vec<Line>,
     handle: Option<Handle>,
     session: Option<Session>,
+    sessions: Vec<session::Entry>,
+    viewing: Option<(String, Vec<String>)>,
 }
 
 fn clock(seconds: f64) -> String {
@@ -29,6 +31,8 @@ impl Meetlog {
             lines: Vec::new(),
             handle: None,
             session: None,
+            sessions: session::list(),
+            viewing: None,
         }
     }
 
@@ -57,6 +61,7 @@ impl Meetlog {
                 return;
             }
         };
+        self.viewing = None;
         let session = match Session::create() {
             Ok(session) => session,
             Err(err) => {
@@ -78,6 +83,7 @@ impl Meetlog {
             handle.stop();
         }
         self.session = None;
+        self.sessions = session::list();
         self.status = "Stopped".to_string();
         cx.notify();
     }
@@ -120,34 +126,80 @@ impl Render for Meetlog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let listening = self.handle.is_some();
 
-        let mut transcript = div().v_flex().gap_2().size_full();
-        if self.lines.is_empty() {
-            transcript = transcript.child(Label::new(if listening {
-                "Waiting for speech."
-            } else {
-                "Start listening to collect a transcript."
-            }));
-        }
-        for line in &self.lines {
-            let who = if line.channel == 0 { "You" } else { "Them" };
-            transcript = transcript.child(
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .items_start()
-                    .child(Label::new(who).text_xs().w_12())
-                    .child(Label::new(clock(line.at)).text_xs().w_12())
-                    .child(Label::new(line.text.clone()).text_sm()),
+        let mut sidebar = div()
+            .id("sessions")
+            .w(px(208.))
+            .h_full()
+            .v_flex()
+            .gap_1()
+            .p_3()
+            .overflow_y_scroll()
+            .child(Label::new("Sessions").text_xs())
+            .child(
+                Button::new("live")
+                    .ghost()
+                    .compact()
+                    .label("Live transcript")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.viewing = None;
+                        cx.notify();
+                    })),
+            );
+        for (index, entry) in self.sessions.iter().enumerate() {
+            let name = entry.name.clone();
+            sidebar = sidebar.child(
+                Button::new(format!("session-{index}"))
+                    .ghost()
+                    .compact()
+                    .label(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let entry = this.sessions[index].clone();
+                        this.viewing = Some((entry.name, session::read_lines(&entry.path)));
+                        cx.notify();
+                    })),
             );
         }
 
+        let mut transcript = div().v_flex().gap_2().size_full();
+        if let Some((_, lines)) = &self.viewing {
+            for line in lines {
+                transcript = transcript.child(Label::new(line.clone()).text_sm());
+            }
+        } else {
+            if self.lines.is_empty() {
+                transcript = transcript.child(Label::new(if listening {
+                    "Waiting for speech."
+                } else {
+                    "Start listening to collect a transcript."
+                }));
+            }
+            for line in &self.lines {
+                let who = if line.channel == 0 { "You" } else { "Them" };
+                transcript = transcript.child(
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .items_start()
+                        .child(Label::new(who).text_xs().w_12())
+                        .child(Label::new(clock(line.at)).text_xs().w_12())
+                        .child(Label::new(line.text.clone()).text_sm()),
+                );
+            }
+        }
+
         div()
-            .v_flex()
-            .gap_3()
-            .p_6()
+            .h_flex()
             .size_full()
-            .child(Label::new("Meetlog").text_xl())
+            .child(sidebar)
             .child(
+                div()
+                    .v_flex()
+                    .gap_3()
+                    .p_6()
+                    .flex_1()
+                    .h_full()
+                    .child(Label::new("Meetlog").text_xl())
+                    .child(
                 div()
                     .h_flex()
                     .gap_3()
@@ -165,16 +217,17 @@ impl Render for Meetlog {
                     })
                     .child(Label::new(self.status.clone()).text_sm()),
             )
-            .child(
-                div()
-                    .id("transcript")
-                    .flex_1()
-                    .w_full()
-                    .p_3()
-                    .rounded_md()
-                    .overflow_y_scroll()
-                    .bg(cx.theme().muted)
-                    .child(transcript),
+                    .child(
+                        div()
+                            .id("transcript")
+                            .flex_1()
+                            .w_full()
+                            .p_3()
+                            .rounded_md()
+                            .overflow_y_scroll()
+                            .bg(cx.theme().muted)
+                            .child(transcript),
+                    ),
             )
     }
 }
