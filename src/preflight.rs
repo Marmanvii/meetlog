@@ -27,7 +27,7 @@ impl Report {
             return format!("The endpoint did not answer. {reason}");
         }
         if let Some(reason) = &self.screen {
-            return format!("System audio capture is blocked. {reason}");
+            return format!("Capture is blocked. {reason}");
         }
         if let Some(reason) = &self.mic {
             return format!("The microphone is not sending audio. {reason}");
@@ -54,8 +54,9 @@ fn bridge_ok(base: &str) -> Result<()> {
 }
 
 fn system_audio_ok() -> Result<()> {
-    crate::system::probe()
-        .map_err(|_| anyhow!("Grant system audio access to Meetlog in Privacy and Security."))
+    crate::system::probe().map_err(|err| {
+        anyhow!("Meetlog needs Screen Recording for the capture path it uses today ({err}).")
+    })
 }
 
 fn mic_ok() -> Result<()> {
