@@ -109,6 +109,28 @@ pub fn start(sink: Sink) -> Result<SCStream> {
     Ok(stream)
 }
 
+/// Starts a short capture to learn whether system audio is allowed.
+pub fn probe() -> Result<()> {
+    let sink: Sink = Arc::new(Mutex::new(Vec::new()));
+    let stream = start(sink.clone())?;
+    let mut waited = 0;
+    let mut heard = false;
+    while waited < 3_000 {
+        std::thread::sleep(Duration::from_millis(100));
+        waited += 100;
+        if !sink.lock().unwrap().is_empty() {
+            heard = true;
+            break;
+        }
+    }
+    stream.stop_capture().ok();
+    if heard {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!("No audio arrived from the system."))
+    }
+}
+
 pub fn record(seconds: f32) -> Result<Capture> {
     let sink: Sink = Arc::new(Mutex::new(Vec::new()));
     let stream = start(sink.clone())?;

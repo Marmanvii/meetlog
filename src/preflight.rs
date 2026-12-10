@@ -6,12 +6,7 @@ use cpal::traits::StreamTrait;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    fn CGPreflightScreenCaptureAccess() -> bool;
-}
-
-const SCREEN_SETTINGS: &str =
+const AUDIO_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 const MIC_SETTINGS: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 
@@ -32,7 +27,7 @@ impl Report {
             return format!("The endpoint did not answer. {reason}");
         }
         if let Some(reason) = &self.screen {
-            return format!("Screen recording is blocked. {reason}");
+            return format!("System audio capture is blocked. {reason}");
         }
         if let Some(reason) = &self.mic {
             return format!("The microphone is not sending audio. {reason}");
@@ -58,12 +53,9 @@ fn bridge_ok(base: &str) -> Result<()> {
         .map_err(|err| anyhow!("{err}"))
 }
 
-fn screen_ok() -> Result<()> {
-    if unsafe { CGPreflightScreenCaptureAccess() } {
-        Ok(())
-    } else {
-        Err(anyhow!("Grant it to Meetlog in Privacy and Security."))
-    }
+fn system_audio_ok() -> Result<()> {
+    crate::system::probe()
+        .map_err(|_| anyhow!("Grant system audio access to Meetlog in Privacy and Security."))
 }
 
 fn mic_ok() -> Result<()> {
@@ -94,9 +86,9 @@ pub fn run(base: &str) -> Report {
     if report.bridge.is_some() {
         return report;
     }
-    if let Err(err) = screen_ok() {
+    if let Err(err) = system_audio_ok() {
         report.screen = Some(err.to_string());
-        report.settings = Some(SCREEN_SETTINGS);
+        report.settings = Some(AUDIO_SETTINGS);
         return report;
     }
     if let Err(err) = mic_ok() {

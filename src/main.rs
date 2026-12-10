@@ -54,6 +54,21 @@ fn clock(seconds: f64) -> String {
     format!("{:02}:{:02}", total / 60, total % 60)
 }
 
+fn when(name: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let parts: Vec<&str> = name.split('-').collect();
+    if parts.len() >= 4 {
+        let month = parts[1].parse::<usize>().ok().and_then(|m| MONTHS.get(m.wrapping_sub(1)));
+        let time = parts[3];
+        if let (Some(month), true) = (month, time.len() >= 4) {
+            return format!("{month} {}, {}:{}", parts[2], &time[0..2], &time[2..4]);
+        }
+    }
+    name.to_string()
+}
+
 fn title_of(entry: &session::Entry) -> String {
     if entry.title.is_empty() {
         entry.name.clone()
@@ -462,7 +477,11 @@ impl Meetlog {
                     .child(Icon::new(IconName::FileText).text_color(cx.theme().muted_foreground))
                     .child(Label::new(title_of(entry)).text_sm())
                     .child(div().flex_1())
-                    .child(Label::new(entry.name.clone()).text_xs())
+                    .child(
+                        Label::new(when(&entry.name))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(entry) = this
                             .sessions
