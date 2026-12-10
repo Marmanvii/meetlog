@@ -4,7 +4,7 @@
 use crate::{audio, bridge, system};
 use cpal::traits::StreamTrait;
 use anyhow::Result;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -35,13 +35,20 @@ fn stamp(started: &Instant, segment: &mut Segment) {
     segment.at = (now - span).max(0.0);
 }
 
+#[derive(Clone)]
 pub struct Handle {
     stop: Arc<AtomicBool>,
+    level: Arc<AtomicU32>,
 }
 
 impl Handle {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Peak of the last microphone chunk, 0.0 to 1.0.
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
     }
 }
 
@@ -177,6 +184,7 @@ impl Gate {
 
 pub fn start(base: String) -> Result<(Handle, Receiver<Line>)> {
     let stop = Arc::new(AtomicBool::new(false));
+    let level = Arc::new(AtomicU32::new(0));
     let mic_sink: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
     let sys_sink: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
     let mic_rate = Arc::new(Mutex::new(None::<u32>));
@@ -220,6 +228,7 @@ pub fn start(base: String) -> Result<(Handle, Receiver<Line>)> {
     let started = Instant::now();
     {
         let stop = stop.clone();
+        let level = level.clone();
         thread::spawn(move || {
             let mut gates: Option<(Gate, Gate)> = None;
             while !stop.load(Ordering::SeqCst) {
@@ -230,6 +239,10 @@ pub fn start(base: String) -> Result<(Handle, Receiver<Line>)> {
                 }
                 if let Some((mine, theirs)) = gates.as_mut() {
                     let mic_chunk = std::mem::take(&mut *mic_sink.lock().unwrap());
+                    let peak = mic_chunk
+                        .iter()
+                        .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+                    level.store(peak.to_bits(), Ordering::Relaxed);
                     for mut segment in mine.push(&mic_chunk) {
                         stamp(&started, &mut segment);
                         let _ = work_tx.send(segment);
@@ -309,7 +322,7 @@ pub fn start(base: String) -> Result<(Handle, Receiver<Line>)> {
         }
     });
 
-    Ok((Handle { stop }, line_rx))
+    Ok((Handle { stop, level }, line_rx))
 }
 
 fn words(text: &str) -> Vec<String> {

@@ -24,6 +24,7 @@ struct Meetlog {
     sessions: Vec<session::Entry>,
     viewing: Option<(String, Vec<String>)>,
     settings: Option<&'static str>,
+    level: f32,
 }
 
 fn clock(seconds: f64) -> String {
@@ -59,7 +60,38 @@ impl Meetlog {
             sessions: session::list(),
             viewing: None,
             settings: None,
+            level: 0.0,
         }
+    }
+
+    fn meter(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        cx.spawn(|this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(120))
+                        .await;
+                    let finished = this
+                        .update(&mut cx, |this, cx| {
+                            if this.handle.is_none() {
+                                return true;
+                            }
+                            this.level = handle.level();
+                            cx.notify();
+                            false
+                        })
+                        .unwrap_or(true);
+                    if finished {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
     }
 
     fn autostart(&mut self, cx: &mut Context<Self>) {
@@ -125,6 +157,7 @@ impl Meetlog {
             }
         };
         self.handle = Some(handle);
+        self.meter(cx);
         self.status = format!("Listening, writing {}", session.file_name());
         self.session = Some(session);
         self.lines.clear();
@@ -277,6 +310,20 @@ impl Render for Meetlog {
                             .label("Start listening")
                             .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
                     })
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(cx.theme().muted)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(cx.theme().primary)
+                                    .w(px(64. * self.level.clamp(0.0, 1.0))),
+                            ),
+                    )
                     .child(Label::new(self.status.clone()).text_sm())
                     .children(self.settings.map(|url| {
                         Button::new("fix")
